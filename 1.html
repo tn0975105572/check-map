@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Tìm điểm gần nhất theo đường đi</title>
+
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  />
+
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; }
+    #map { height: 100vh; }
+
+    .panel {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: white;
+      padding: 12px;
+      border-radius: 8px;
+      z-index: 1000;
+      width: 320px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+      font-size: 14px;
+    }
+
+    .panel input, .panel button {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="panel">
+  <b>Tìm điểm gần nhất (theo đường đi)</b><br><br>
+
+  1️⃣ Click điểm A (mốc)<br>
+  2️⃣ Click các điểm khác<br>
+  3️⃣ Nhập bán kính → Tìm<br><br>
+
+  Bán kính (km):
+  <input type="number" id="radius" value="3" step="0.1">
+
+  <button onclick="findNearest()">🔍 Tìm & hiện đường</button>
+  <button onclick="resetAll()">♻️ Reset</button>
+
+  <div id="status" style="margin-top:8px;color:#555"></div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+  /* ================= CONFIG ================= */
+  const GRAPH_HOPPER_KEY = "e27a7eaf-2b2f-4a1b-b0cb-610240d2e9f9";
+  const REQUEST_DELAY = 300;
+  const MAX_ROUTING = 3;
+  /* ========================================= */
+
+  const map = L.map("map").setView([10.77, 106.68], 13);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png")
+    .addTo(map);
+
+  let anchor = null;
+  let anchorMarker = null;
+  let candidates = [];
+  let routeLine = null;
+  let radiusCircle = null;
+
+  map.on("click", e => {
+    const { lat, lng } = e.latlng;
+
+    if (!anchor) {
+      anchor = [lat, lng];
+      anchorMarker = L.marker(anchor)
+        .addTo(map)
+        .bindPopup("📍 Điểm A (mốc)")
+        .openPopup();
+      return;
+    }
+
+    const marker = L.circleMarker([lat, lng], {
+      radius: 7,
+      color: "#999"
+    }).addTo(map);
+
+    candidates.push({ lat, lng, marker });
+  });
+
+  function sleep(ms) {
+    return new Promise(r => setTimeout(r, ms));
+  }
+
+  // Khoảng cách chim bay để tiền lọc
+  function haversine(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+
+    const a =
+      Math.sin(dLat/2)**2 +
+      Math.cos(lat1*Math.PI/180) *
+      Math.cos(lat2*Math.PI/180) *
+      Math.sin(dLon/2)**2;
+
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  async function getRoute(a, b) {
+    const url =
+      `https://graphhopper.com/api/1/route` +
+      `?point=${a[0]},${a[1]}` +
+      `&point=${b[0]},${b[1]}` +
+      `&profile=car` +
+      `&points_encoded=false` +
+      `&key=${GRAPH_HOPPER_KEY}`;
+
+    const res = await fetch(url);
+    const data = await res.json();
+    return data.paths[0];
+  }
+
+  function drawRadiusCircle(radiusKm) {
+    if (radiusCircle) map.removeLayer(radiusCircle);
+
+    radiusCircle = L.circle(anchor, {
+      radius: radiusKm * 1000, // km → m
+      color: "blue",
+      fillColor: "blue",
+      fillOpacity: 0.15
+    }).addTo(map);
+  }
+
+  async function findNearest() {
+    if (!anchor || candidates.length === 0) {
+      alert("Chưa đủ dữ liệu");
+      return;
+    }
+
+    if (routeLine) map.removeLayer(routeLine);
+
+    const radius = parseFloat(
+      document.getElementById("radius").value
+    );
+
+    // 👉 HIỆN VÒNG TRÒN PHẠM VI
+    drawRadiusCircle(radius);
+
+    document.getElementById("status").innerText =
+      "Đang tính toán...";
+
+    const filtered = candidates
+      .map(p => ({
+        ...p,
+        air: haversine(anchor[0], anchor[1], p.lat, p.lng)
+      }))
+      .filter(p => p.air <= radius * 1.5)
+      .sort((a, b) => a.air - b.air)
+      .slice(0, MAX_ROUTING);
+
+    let nearest = null;
+    let nearestPath = null;
+    let minDistance = Infinity;
+
+    for (const p of filtered) {
+      const path = await getRoute(anchor, [p.lat, p.lng]);
+      const distanceKm = path.distance / 1000;
+
+      p.marker.bindPopup(`📏 ${distanceKm.toFixed(2)} km`);
+
+      if (distanceKm <= radius) {
+        p.marker.setStyle({ color: "green" });
+      } else {
+        p.marker.setStyle({ color: "#999" });
+      }
+
+      if (distanceKm < minDistance) {
+        minDistance = distanceKm;
+        nearest = p;
+        nearestPath = path;
+      }
+
+      await sleep(REQUEST_DELAY);
+    }
+
+    // 👉 HIỆN ĐƯỜNG ĐI TỚI ĐIỂM GẦN NHẤT
+    if (nearest && nearestPath) {
+      nearest.marker.setStyle({ color: "red" });
+      nearest.marker.openPopup();
+
+      const latlngs = nearestPath.points.coordinates
+        .map(c => [c[1], c[0]]);
+
+      routeLine = L.polyline(latlngs, {
+        weight: 5
+      }).addTo(map);
+
+      map.fitBounds(routeLine.getBounds());
+    }
+
+    document.getElementById("status").innerText =
+      "Hoàn tất";
+  }
+
+  function resetAll() {
+    if (anchorMarker) map.removeLayer(anchorMarker);
+    candidates.forEach(p => map.removeLayer(p.marker));
+    if (routeLine) map.removeLayer(routeLine);
+    if (radiusCircle) map.removeLayer(radiusCircle);
+
+    anchor = null;
+    anchorMarker = null;
+    candidates = [];
+    routeLine = null;
+    radiusCircle = null;
+
+    document.getElementById("status").innerText = "";
+  }
+</script>
+
+</body>
+</html>
